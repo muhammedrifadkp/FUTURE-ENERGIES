@@ -1734,8 +1734,11 @@ function downloadBlob(blob, name) {
 // ---------- PDF made in the browser ----------
 // Each page is drawn to an image (html2canvas) and placed on an exact A4 page, so the file is the same
 // on iPhone, Android and computers: no browser margins, URL or date at the edges.
-const PDF_QUALITY = 0.95;
-// resolution (x 96 dpi): 3.5 is about 336 dpi; phones use less, and a device that runs out of memory retries with less
+// Strict upload-safe 2 MB ceiling (1,950,000 B < 2,000,000 B decimal MB and < 2,097,152 B binary MiB).
+const MAX_PDF_BYTES = 1_950_000;
+const PDF_QUALITIES = [0.88, 0.82, 0.78]; // ordered best -> compact; never compromises text clarity in primary tiers
+// Upgrade order when extra byte budget remains under MAX_PDF_BYTES: densest small-text pages first
+const TEXT_PRIORITY_ORDER = [4, 3, 2, 5, 1, 0];
 let h2cLoading = null;
 function loadHtml2canvas() {
   if (window.html2canvas) return Promise.resolve();
@@ -1810,40 +1813,161 @@ function artImage(svg, embedded, W, H) {
   });
 }
 
+async function canvasToJpeg(canvas, quality) {
+  const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+  if (!jpeg || jpeg.type !== 'image/jpeg') throw new Error('no-jpeg'); // a browser without JPEG output would make a broken PDF
+  return { bytes: new Uint8Array(await jpeg.arrayBuffer()), w: canvas.width, h: canvas.height };
+}
+
+function scaleCanvas(src, w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, w, h);
+  return c;
+}
+
+function decodeJpegBytes(bytes) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
+    img.src = url;
+  });
+}
+
+// Picks the highest-resolution, highest-quality page set that keeps the final PDF strictly <= MAX_PDF_BYTES.
+// Uses per-page quality upgrades on small-text pages (T&C, BOM, Summary, Bank) whenever spare budget exists.
+function pickBestPdf(tiers, title) {
+  const n = tiers[0].pages.length;
+  const priority = [...TEXT_PRIORITY_ORDER.filter(i => i < n), ...Array.from({ length: n }, (_, i) => i).filter(i => !TEXT_PRIORITY_ORDER.includes(i))];
+  for (const tier of tiers) {
+    // tier.pages[i] is an array of JPEG variants matching PDF_QUALITIES (index 0 = best, last = most compact)
+    const lastQ = PDF_QUALITIES.length - 1;
+    const base = tier.pages.map(v => v[lastQ]);
+    const basePdf = makePdf(base, title);
+    if (basePdf.size > MAX_PDF_BYTES) continue;
+
+    // All pages fit at this crisp resolution! Now upgrade individual pages to higher JPEG quality
+    // while strictly staying <= MAX_PDF_BYTES, starting with the densest small-text pages.
+    const chosenIdx = new Array(n).fill(lastQ);
+    let currentBytes = basePdf.size;
+    const budget = MAX_PDF_BYTES - 64;
+    for (let qIdx = lastQ - 1; qIdx >= 0; qIdx--) {
+      for (const pIdx of priority) {
+        const delta = tier.pages[pIdx][qIdx].bytes.length - tier.pages[pIdx][chosenIdx[pIdx]].bytes.length;
+        if (delta <= 0 || currentBytes + delta <= budget) {
+          chosenIdx[pIdx] = qIdx;
+          currentBytes += delta;
+        }
+      }
+    }
+    const finalPdf = makePdf(tier.pages.map((v, i) => v[chosenIdx[i]]), title);
+    if (finalPdf.size <= MAX_PDF_BYTES) return finalPdf;
+    // Safety if PDF header/xref grew by a few bytes
+    return basePdf;
+  }
+  return null;
+}
+
+// Rare fallback (e.g. browsers with larger JPEG encoders or unusually dense custom text):
+// cleanly steps down from the highest-quality captured pages until strictly <= MAX_PDF_BYTES.
+async function fitFallbackPdf(masterImages, title) {
+  const baseW = 210 * 96 / 25.4, baseH = 297 * 96 / 25.4;
+  const decoded = await Promise.all(masterImages.map(im => decodeJpegBytes(im.bytes)));
+  const fallbackTiers = [
+    { scale: 2.05, minQ: 0.72, maxQ: 0.84 },
+    { scale: 1.90, minQ: 0.70, maxQ: 0.82 },
+    { scale: 1.75, minQ: 0.68, maxQ: 0.80 },
+    { scale: 1.60, minQ: 0.64, maxQ: 0.78 },
+    { scale: 1.45, minQ: 0.58, maxQ: 0.76 },
+    { scale: 1.30, minQ: 0.52, maxQ: 0.72 },
+    { scale: 1.15, minQ: 0.45, maxQ: 0.68 }
+  ];
+  const renderAll = async (scale, q) => {
+    const w = Math.round(baseW * scale), h = Math.round(baseH * scale);
+    const out = [];
+    for (const img of decoded) {
+      const c = scaleCanvas(img, w, h);
+      try { out.push(await canvasToJpeg(c, q)); } finally { c.width = c.height = 0; }
+    }
+    return makePdf(out, title);
+  };
+  let smallest = makePdf(masterImages, title);
+  for (const t of fallbackTiers) {
+    const low = await renderAll(t.scale, t.minQ);
+    if (low.size < smallest.size) smallest = low;
+    if (low.size > MAX_PDF_BYTES) continue;
+    let best = low;
+    const high = await renderAll(t.scale, t.maxQ);
+    if (high.size <= MAX_PDF_BYTES) return high;
+    let lo = t.minQ, hi = t.maxQ;
+    for (let step = 0; step < 4; step++) {
+      const mid = +((lo + hi) / 2).toFixed(3);
+      const cur = await renderAll(t.scale, mid);
+      if (cur.size <= MAX_PDF_BYTES) { best = cur; lo = mid; } else hi = mid;
+    }
+    return best;
+  }
+  return smallest;
+}
+
 async function buildPdf(onProgress, scale) {
   await loadHtml2canvas();
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
   const hrefs = [...new Set($$('.page svg.art image').map(im => im.getAttribute('href')))];
   const embedded = Object.fromEntries(await Promise.all(hrefs.map(async h => [h, await toDataUrl(h)])));
-  const W = Math.round(210 * 96 / 25.4 * scale), H = Math.round(297 * 96 / 25.4 * scale);
+  const baseW = 210 * 96 / 25.4, baseH = 297 * 96 / 25.4;
+  const W = Math.round(baseW * scale), H = Math.round(baseH * scale);
+  // Pre-encode crisp resolution tiers directly from the live canvas (zero extra html2canvas passes,
+  // zero double-JPEG loss, and only one full-size canvas in RAM at a time for iPhone safety).
+  const tierScales = [...new Set([scale, 2.4, 2.2].filter(s => s <= scale + 0.001))].sort((a, b) => b - a);
+  const tiers = tierScales.map(s => ({ scale: s, w: Math.round(baseW * s), h: Math.round(baseH * s), pages: [] }));
   const pages = $$('.page');
-  const images = [];
   for (let i = 0; i < pages.length; i++) {
     onProgress(i, pages.length);
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, W, H);
-    // 1. artwork underneath
-    for (const svg of pages[i].querySelectorAll('svg.art')) ctx.drawImage(await artImage(svg, embedded, W, H), 0, 0, W, H);
-    // 2. text, boxes and pictures on top, drawn by html2canvas without the artwork
-    const top = await window.html2canvas(pages[i], {
-      scale, backgroundColor: null, logging: false, windowWidth: 1400, windowHeight: 1000,
-      onclone: doc => {
-        doc.documentElement.classList.add('pdf-export');
-        doc.querySelectorAll('.page svg.art').forEach(s => s.remove());
+    try {
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+      // 1. artwork underneath
+      for (const svg of pages[i].querySelectorAll('svg.art')) ctx.drawImage(await artImage(svg, embedded, W, H), 0, 0, W, H);
+      // 2. text, boxes and pictures on top, drawn by html2canvas without the artwork
+      const top = await window.html2canvas(pages[i], {
+        scale, backgroundColor: null, logging: false, windowWidth: 1400, windowHeight: 1000,
+        onclone: doc => {
+          doc.documentElement.classList.add('pdf-export');
+          doc.querySelectorAll('.page svg.art').forEach(s => s.remove());
+        }
+      });
+      ctx.drawImage(top, 0, 0, W, H);
+      top.width = top.height = 0;
+      for (const tier of tiers) {
+        const target = (tier.w === W && tier.h === H) ? canvas : scaleCanvas(canvas, tier.w, tier.h);
+        try {
+          const variants = [];
+          for (const q of PDF_QUALITIES) variants.push(await canvasToJpeg(target, q));
+          tier.pages.push(variants);
+        } finally {
+          if (target !== canvas) target.width = target.height = 0;
+        }
       }
-    });
-    ctx.drawImage(top, 0, 0, W, H);
-    top.width = top.height = 0;
-    const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', PDF_QUALITY));
-    if (!jpeg || jpeg.type !== 'image/jpeg') throw new Error('no-jpeg'); // a browser without JPEG output would make a broken PDF
-    images.push({ bytes: new Uint8Array(await jpeg.arrayBuffer()), w: W, h: H });
-    canvas.width = canvas.height = 0; // free the memory straight away on phones
+    } finally {
+      canvas.width = canvas.height = 0; // free the memory straight away on phones
+    }
   }
   onProgress(pages.length, pages.length);
-  return makePdf(images, getPdfFileName());
+  const title = getPdfFileName();
+  const fitted = pickBestPdf(tiers, title);
+  if (fitted) return fitted;
+  return fitFallbackPdf(tiers[0].pages.map(v => v[0]), title);
 }
 
 function pdfDialog(html, busy) {
@@ -1874,7 +1998,7 @@ $('#btnPdf').addEventListener('click', async () => {
       $('#pdfStep').textContent = done < total ? `Page ${done + 1} of ${total}` : 'Finishing the file';
       $('#pdfFill').style.width = `${Math.round(done / total * 100)}%`;
     };
-    const scales = window.matchMedia('(pointer: coarse)').matches ? [3, 2.2] : [3.5, 2.5];
+    const scales = window.matchMedia('(pointer: coarse)').matches ? [2.5, 2.1] : [2.6, 2.2];
     let blob;
     for (let i = 0; i < scales.length; i++) {
       try { blob = await buildPdf(progress, scales[i]); break; }
@@ -1885,7 +2009,7 @@ $('#btnPdf').addEventListener('click', async () => {
     const file = typeof File === 'function' ? new File([blob], name, { type: 'application/pdf' }) : null;
     const phone = window.matchMedia('(pointer: coarse)').matches;
     const canShare = phone && file && navigator.canShare && navigator.canShare({ files: [file] });
-    const size = `${(blob.size / 1048576).toFixed(1)} MB`;
+    const size = `${(blob.size / 1048576).toFixed(2)} MB`;
     if (!canShare) downloadBlob(blob, name);
     pdfDialog(`<h3 id="pdfTitle">PDF ready</h3><p>${esc(name)} · ${size}${canShare ? '' : '<br>Saved to your downloads.'}</p>
       <div class="btns">${canShare ? '<button class="btn primary" type="button" id="pdfShare">Share / Save</button>' : ''}
@@ -2137,7 +2261,7 @@ window.addEventListener('keydown', e => { if (e.key === 'Escape') closeInstallMo
 
 // ---------- Updates: an installed app checks for a new version and switches to it ----------
 // For every release raise APP_VERSION here, VERSION in sw.js and version.json together.
-const APP_VERSION = '2026.11.15-2';
+const APP_VERSION = '2026.11.28-1';
 const TRIED_KEY = 'fe-update-tried';
 $('#appVersion').textContent = APP_VERSION;
 let newVersion = '', lastCheck = 0, updating = false;
