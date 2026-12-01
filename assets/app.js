@@ -6,7 +6,7 @@ const HIST_STORE = 'fe-history-v1';
 const pad = n => String(n).padStart(2, '0');
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
-const TYPES = ['Hybrid', 'On-grid']; // the system types Future Energies sells
+const TYPES = ['Hybrid', 'On-grid', 'Micro inverter']; // the system types Future Energies sells (Micro inverter: on-grid, no battery)
 // Cleared by "New proposal" and never offered as suggestions; everything else is remembered on this device.
 const CUSTOMER_KEYS = ['custName', 'custAddress', 'custPhone'];
 const PER_PROPOSAL_KEYS = [...CUSTOMER_KEYS, 'ksebRegistration']; // cleared by New proposal
@@ -56,6 +56,12 @@ const CO = {
     }
   }
 };
+// Cash or loan: a loan job's quotation shows the account the loan is paid into. The client asked (1 Dec 2026)
+// for loan work to go to the Pontis Energy account at Federal Bank, so the loan account starts as Pontis Energy's
+// bank details for both companies; it can be changed under "Company & bank details".
+const LOAN_BANK = { bankName: 'loanBankName', bankBranch: 'loanBankBranch', bankAcc: 'loanBankAcc', bankIfsc: 'loanBankIfsc', bankAccName: 'loanBankAccName' };
+Object.values(CO).forEach(c => Object.entries(LOAN_BANK).forEach(([k, lk]) => { c.defaults[lk] = CO.pontis.defaults[k]; }));
+CO_KEYS.push(...Object.values(LOAN_BANK));
 // text edited on the page that names the company is kept per company (Future Energies keeps the original keys)
 const CO_EDIT_KEYS = ['about', 'signHead2'];
 // Pontis colours for the artwork drawn in the page markup (the artwork files have copies in assets/pontis/art/)
@@ -74,7 +80,7 @@ const DEFAULTS = {
   company: 'fe', coSaved: {},
   custName: 'Mr. Client Name', custAddress: 'Address line, City', custPhone: '+91 90000 00000',
   projectId: 'FE26_0001', date: todayISO(), dateText: '', preparedBy: 'Future Energies', projectManager: '', projectName: '', validDays: 15,
-  systemType: 'Hybrid', invKw: 10, phase: 'Three phase', invMake: 'Waaree / Havells / Deye',
+  payType: 'cash', systemType: 'Hybrid', invKw: 10, phase: 'Three phase', invMake: 'Waaree / Havells / Deye',
   panelMake: 'Waaree', panelWatt: 620, panelCount: 16, panelTech: 'Bifacial Mono-PERC Half Cut Cells (Non-DCR)',
   batteryMake: 'Solinteg', batteryCount: 3, batterySpec: '102.4V, 50AH',
   systemCost: 600000, subsidyMode: 'auto', subsidyCustom: 78000, // cost is inclusive of all taxes
@@ -115,7 +121,8 @@ const BOM_STRUCTURE = [
 const DEFAULT_BOMS = {
   'Hybrid': [{ kind: 'panel' }, { kind: 'inverter' }, ...BOM_STRUCTURE, ROW('Hybrid DC DB', 'Havells', '2 In 2 Out, IP65, SPD Protection', '1 No'), AC_DB,
     { kind: 'battery' }, BATTERY_BOX, { kind: 'meter' }, ...BOM_TAIL],
-  'On-grid': [{ kind: 'panel' }, { kind: 'inverter' }, ...BOM_STRUCTURE, SOLAR_DC_DB, AC_DB, { kind: 'meter' }, ...BOM_TAIL]
+  'On-grid': [{ kind: 'panel' }, { kind: 'inverter' }, ...BOM_STRUCTURE, SOLAR_DC_DB, AC_DB, { kind: 'meter' }, ...BOM_TAIL],
+  'Micro inverter': [{ kind: 'panel' }, { kind: 'inverter' }, ...BOM_STRUCTURE, AC_DB, { kind: 'meter' }, ...BOM_TAIL]
 };
 const BOM_FIELDS = ['component', 'brand', 'spec', 'qty'];
 function moveStructureUp(rows) {
@@ -143,7 +150,9 @@ function upgradeRows(rows) {
 const nos = n => `${n} ${Number(n) === 1 ? 'No' : 'Nos'}`;
 const AUTO = {
   panel: v => ({ component: 'Solar Panel', brand: v.panelMake, spec: `${v.panelWatt}Wp ${v.panelTech}`, qty: nos(v.panelCount) }),
-  inverter: v => ({ component: `${v.systemType} inverter`, brand: v.invMake, spec: `${v.kwT}kW ${v.phaseT}`, qty: '1 No' }),
+  inverter: v => v.isMicro
+    ? { component: 'Micro inverter', brand: v.invMake, spec: `${v.kwT}kW total, ${v.phaseT}`, qty: 'Required' }
+    : { component: `${v.systemType} inverter`, brand: v.invMake, spec: `${v.kwT}kW ${v.phaseT}`, qty: '1 No' },
   battery: v => ({ component: 'Lithium Battery', brand: v.batteryMake, spec: v.batterySpec, qty: nos(v.batteryCount) }),
   meter: v => ({ component: 'Solar Energy Meter', brand: 'HPL', spec: v.phaseT, qty: '1 No' }),
   netmeter: v => ({ component: 'Net Meter', brand: 'Genus', spec: v.phaseT, qty: 'Nil' })
@@ -188,7 +197,7 @@ const CLIENT_PACKAGES = [{
 }];
 function demoPackages() {
   const common = { invMake: 'Waaree / Havells / Deye', panelMake: 'Waaree', panelWatt: 620, panelTech: 'Bifacial Mono-PERC Half Cut Cells (Non-DCR)', batteryMake: 'Solinteg', batterySpec: '102.4V, 50AH' };
-  const demo = TYPES.flatMap(type => Object.entries(DEMO_SIZES).map(([size, d]) => ({
+  const demo = TYPES.filter(t => DEMO_SIZES[3].price[t]).flatMap(type => Object.entries(DEMO_SIZES).map(([size, d]) => ({
     type, kw: Number(size),
     values: { ...common, invKw: Number(size), phase: d.phase, panelCount: d.panelCount, batteryCount: d.batteryCount, systemCost: d.price[type] },
     bom: demoBom(type, Number(size))
@@ -221,7 +230,9 @@ function savePackages() {
 }
 const currentPackage = () => packages.find(p => pkgId(p) === state.packageId && p.type === state.systemType);
 function fillFromPackage(p) {
+  const oldKw = state.invKw;
   Object.assign(state, clone(p.values));
+  followRegFee(oldKw);
   state.boms[p.type] = normBom(p.bom, p.type);
   state.packageId = pkgId(p);
 }
@@ -258,7 +269,7 @@ const MANAGERS = ['Shamil', 'Jasir', 'Riyas'];
 // Suggestions offered in the form (customer details are never collected here)
 const SUGGEST = {
   panelMake: ['Waaree', 'Adani', 'Vikram Solar', 'Tata Power', 'Premier Energies', 'RenewSys'],
-  invMake: ['Waaree / Havells / Deye', 'Waaree', 'Havells', 'Deye', 'Solinteg'],
+  invMake: ['Waaree / Havells / Deye', 'Waaree', 'Deye', 'Havells', 'Growatt', 'Deye micro', 'Solinteg'],
   batteryMake: ['Solinteg', 'Deye'],
   'bom.component': [...new Set(Object.values(DEFAULT_BOMS).flat().map(r => r.component).filter(Boolean))],
   'bom.brand': [...new Set(Object.values(DEFAULT_BOMS).flat().map(r => r.brand).filter(Boolean))],
@@ -279,6 +290,12 @@ const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
 const kw = n => String(Math.round(n * 100) / 100);
 const fmtDate = d => d.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
 const fee = x => { const t = String(x ?? '').trim(); return !t ? 'NIL' : /^[\d,.\s]+$/.test(t) ? `${t}/-` : t; };
+const regFee = kw => (Number(kw) > 0 ? Math.round(1000 * Number(kw) + 108).toLocaleString('en-IN') : '');
+// follows the kW while it is empty or still the worked-out figure; a typed figure stays
+function followRegFee(oldKw) {
+  const cur = String(state.ksebRegistration || '').trim();
+  if (!cur || cur === regFee(oldKw)) state.ksebRegistration = regFee(state.invKw);
+}
 const bom = () => state.boms[state.systemType] || (state.boms[state.systemType] = normBom(null, state.systemType));
 
 // Brings details saved by an older version of the app (or an older proposal file) up to date.
@@ -369,11 +386,13 @@ function fillFromLead(lead) {
   if (/^\d{10}$/.test(phone)) state.custPhone = `+91 ${phone.slice(0, 5)} ${phone.slice(5)}`;
   state.custAddress = text('address', 240);
   state.ksebRegistration = '';
+  state.payType = 'cash'; // cash or loan is chosen for each job
   const kw = Number(text('kw', 6));
   if (kw > 0) {
     const pkg = packages.find(x => x.type === state.systemType && Number(x.kw) === kw) || packages.find(x => Number(x.kw) === kw);
     if (pkg) fillFromPackage(pkg);
   }
+  if (!String(state.ksebRegistration).trim()) state.ksebRegistration = regFee(state.invKw);
   state.date = todayISO();
   state.dateText = '';
 }
@@ -419,7 +438,8 @@ function derive(s) {
   v.kwT = kw(n('invKw'));
   v.dcKwp = n('panelCount') * n('panelWatt') / 1000;
   v.phaseT = s.phase === 'Single phase' ? '1 Phase' : '3 Phase';
-  v.isOngrid = s.systemType === 'On-grid';
+  v.isOngrid = s.systemType !== 'Hybrid'; // no battery (on-grid and micro inverter)
+  v.isMicro = s.systemType === 'Micro inverter';
   // Typed text is shown as typed (not trimmed) so editing on the page never moves the cursor
   v.projectNameT = String(s.projectName).trim() ? s.projectName : `${v.kwT}kW rooftop ${s.systemType.toLowerCase()} solar system`;
   v.warrantyRows = s.warranty.filter(w => !(w.kind === 'battery' && v.isOngrid) && (w.label.trim() || w.years.trim()));
@@ -465,7 +485,11 @@ function derive(s) {
   const m = insta.match(/instagram\.com\/([^/?#]+)/i);
   v.instaT = m ? '@' + m[1] : insta;
   v.hasCoInsta = !!insta;
-  v.hasAccName = !!String(s.bankAccName).trim();
+  if (s.payType === 'loan') {
+    Object.entries(LOAN_BANK).forEach(([k, lk]) => { v[k] = s[lk]; });
+    v.bankUpi = '';
+  }
+  v.hasAccName = !!String(v.bankAccName).trim();
   v.hasUpi = !!String(s.bankUpi).trim();
   v.hasMgrPhone = !!String(s.managerPhone).trim();
   v.noSign = !s.showSign;
@@ -642,6 +666,7 @@ function onField(e) {
   const el = e.target;
   if (!el.dataset || !el.dataset.k) return;
   const k = el.dataset.k;
+  const oldKw = state.invKw;
   state[k] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value);
   if (k === 'systemType') {
     // switching Hybrid / On-grid keeps the same size: fill from that type's package of the same kW, if there is one
@@ -652,6 +677,7 @@ function onField(e) {
     renderBomEditor();
   }
   if (k === 'date') state.dateText = '';
+  if (k === 'invKw') { followRegFee(oldKw); const f = $('[data-k="ksebRegistration"]'); if (f && f !== el) f.value = state.ksebRegistration; }
   if (k === 'projectManager' && e.type === 'change') commitManager();
   if (k === 'managerPhone') rememberManagerPhone();
   update(); save();
@@ -1296,10 +1322,12 @@ $('#btnPrint').addEventListener('click', () => {
 });
 window.addEventListener('beforeprint', () => { document.title = getPdfFileName(); });
 $('#btnNew').addEventListener('click', () => {
-  if (!confirm('Start a new proposal? The customer details are cleared and the project ID goes up by one. Everything else is kept.')) return;
+  if (!confirm('Start a new proposal? The customer details are cleared, cash or loan goes back to Cash and the project ID goes up by one. Everything else is kept.')) return;
   const m = String(state.projectId).match(/^(.*?)(\d+)(\D*)$/);
   if (m) state.projectId = m[1] + String(Number(m[2]) + 1).padStart(m[2].length, '0') + m[3];
   PER_PROPOSAL_KEYS.forEach(k => { state[k] = ''; });
+  state.payType = 'cash';
+  followRegFee(state.invKw);
   state.date = todayISO();
   state.dateText = '';
   fillForm(); update(); save();
@@ -1365,6 +1393,7 @@ function ffSummary() {
     kw: Number(state.invKw) > 0 ? Number(state.invKw) : null,
     kwp: v.dcKwp > 0 ? Math.round(v.dcKwp * 100) / 100 : null,
     systemType: str(state.systemType, 20),
+    payType: state.payType === 'loan' ? 'loan' : 'cash',
     phase: state.phase === 'Single phase' ? 'single' : 'three',
     panelBrand: str(state.panelMake, 80),
     panelWatts: int(state.panelWatt),
@@ -1517,6 +1546,7 @@ $$('.page').forEach(pg => {
 loadPackages();
 if (!load()) { const first = packages.find(p => pkgId(p) === DEFAULT_PACKAGE); if (first) fillFromPackage(first); } // a new device starts from a package
 if (!IN_FF) prefillFromFutureFlow();
+if (!String(state.ksebRegistration || '').trim()) state.ksebRegistration = regFee(state.invKw);
 wireDatalists();
 applyCompany();
 fillForm();
@@ -1633,7 +1663,7 @@ window.addEventListener('keydown', e => { if (e.key === 'Escape') closeInstallMo
 
 // ---------- Updates: an installed app checks for a new version and switches to it ----------
 // For every release raise APP_VERSION here, VERSION in sw.js and version.json together.
-const APP_VERSION = '2026.12.01-2';
+const APP_VERSION = '2026.12.01-3';
 const TRIED_KEY = 'fe-update-tried';
 $('#appVersion').textContent = APP_VERSION;
 let newVersion = '', lastCheck = 0, updating = false;

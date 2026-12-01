@@ -451,8 +451,10 @@ html.in-ff #coSwitch,html.in-ff #btnNew,html.in-ff #btnExport,html.in-ff #btnImp
 
     <details class="grp" open><summary>System</summary>
       <div class="grid2">
+        <label class="fld full"><span>Cash or loan</span>
+          <select data-k="payType"><option value="cash">Cash</option><option value="loan">Loan (shows the loan bank account)</option></select></label>
         <label class="fld"><span>System type</span>
-          <select data-k="systemType"><option>Hybrid</option><option>On-grid</option></select></label>
+          <select data-k="systemType"><option>Hybrid</option><option>On-grid</option><option>Micro inverter</option></select></label>
         <label class="fld"><span>Package (kW)</span><select id="pkgSelect" aria-describedby="pkgStatus"></select></label>
         <div class="pkg-box">
           <p id="pkgStatus"></p>
@@ -474,10 +476,10 @@ html.in-ff #coSwitch,html.in-ff #btnNew,html.in-ff #btnExport,html.in-ff #btnImp
         <label class="fld"><span>Panel rating (Wp)</span><input type="number" step="5" min="0" data-k="panelWatt"></label>
         <label class="fld"><span>No. of panels</span><input type="number" min="0" data-k="panelCount"></label>
         <label class="fld full"><span>Panel specification</span><input data-k="panelTech" data-hist="panelTech"></label>
-        <div class="sub-h" data-when="systemType!=On-grid">Battery</div>
-        <label class="fld" data-when="systemType!=On-grid"><span>Battery brand</span><input data-k="batteryMake" data-hist="batteryMake"></label>
-        <label class="fld" data-when="systemType!=On-grid"><span>No. of batteries</span><input type="number" min="0" data-k="batteryCount"></label>
-        <label class="fld full" data-when="systemType!=On-grid"><span>Battery specification</span><input data-k="batterySpec" data-hist="batterySpec"></label>
+        <div class="sub-h" data-when="systemType=Hybrid">Battery</div>
+        <label class="fld" data-when="systemType=Hybrid"><span>Battery brand</span><input data-k="batteryMake" data-hist="batteryMake"></label>
+        <label class="fld" data-when="systemType=Hybrid"><span>No. of batteries</span><input type="number" min="0" data-k="batteryCount"></label>
+        <label class="fld full" data-when="systemType=Hybrid"><span>Battery specification</span><input data-k="batterySpec" data-hist="batterySpec"></label>
         <div class="hint" data-hint="system"></div>
       </div>
     </details>
@@ -528,7 +530,7 @@ html.in-ff #coSwitch,html.in-ff #btnNew,html.in-ff #btnExport,html.in-ff #btnImp
     <details class="grp"><summary>KSEB charges &amp; AMC</summary>
       <div class="grid2">
         <label class="fld"><span>KSEB feasibility fee</span><input data-k="ksebFeasibility"></label>
-        <label class="fld"><span>Registration fee</span><input data-k="ksebRegistration" placeholder="Enter for each proposal"></label>
+        <label class="fld"><span>Registration fee</span><input data-k="ksebRegistration" placeholder="₹1,000 per kW + ₹108"></label>
         <label class="fld"><span>Electrical inspectorate</span><input data-k="inspectorate"></label>
         <div class="hint" data-hint="reg"></div>
         <label class="fld"><span>Free maintenance (years)</span><input type="number" min="0" data-k="amcYears"></label>
@@ -569,6 +571,12 @@ html.in-ff #coSwitch,html.in-ff #btnNew,html.in-ff #btnExport,html.in-ff #btnImp
         <label class="fld"><span>IFSC code</span><input data-k="bankIfsc"></label>
         <label class="fld"><span>Account name (optional)</span><input data-k="bankAccName"></label>
         <label class="fld"><span>UPI ID (optional)</span><input data-k="bankUpi"></label>
+        <div class="sub-h">Bank for loan work (shown when “Cash or loan” is Loan)</div>
+        <label class="fld"><span>Bank</span><input data-k="loanBankName"></label>
+        <label class="fld"><span>Branch</span><input data-k="loanBankBranch"></label>
+        <label class="fld"><span>Account number</span><input data-k="loanBankAcc"></label>
+        <label class="fld"><span>IFSC code</span><input data-k="loanBankIfsc"></label>
+        <label class="fld full"><span>Account name</span><input data-k="loanBankAccName"></label>
       </div>
     </details>
     <p class="ver">Version <span id="appVersion"></span> · <a href="#" id="btnCheckUpdate">Check for updates</a> <span id="updateMsg"></span></p>
