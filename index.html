@@ -1181,6 +1181,38 @@ function fromSaved(saved) {
   return s;
 }
 
+// ---------- Opened from a Future Flow lead ----------
+// Future Flow's "Make quotation" opens ?ff=1&id=FE26_0120&name=…&phone=…&address=…&kw=…
+// The lead's details replace the customer fields once (as Future Energies, with the lead's project ID),
+// a package of that size is picked if there is one, and the address bar is cleaned so a reload doesn't do it again.
+function prefillFromFutureFlow() {
+  let p;
+  try { p = new URLSearchParams(location.search); } catch (e) { return; }
+  if (p.get('ff') !== '1') return;
+  const text = (k, max) => String(p.get(k) || '').trim().slice(0, max);
+  if (state.company !== 'fe') {
+    state.coSaved[state.company] = Object.fromEntries(CO_KEYS.map(k => [k, state[k]]));
+    Object.assign(state, CO.fe.defaults, state.coSaved.fe || {});
+    state.company = 'fe';
+  }
+  const id = text('id', 20);
+  if (/^[A-Z]{1,4}\d{2}_\d{4,}$/.test(id)) state.projectId = id;
+  const name = text('name', 80);
+  if (name) state.custName = name;
+  const phone = text('phone', 15).replace(/\D/g, '');
+  if (/^\d{10}$/.test(phone)) state.custPhone = `+91 ${phone.slice(0, 5)} ${phone.slice(5)}`;
+  state.custAddress = text('address', 240);
+  state.ksebRegistration = '';
+  const kw = Number(text('kw', 6));
+  if (kw > 0) {
+    const pkg = packages.find(x => x.type === state.systemType && Number(x.kw) === kw) || packages.find(x => Number(x.kw) === kw);
+    if (pkg) fillFromPackage(pkg);
+  }
+  state.date = todayISO();
+  save();
+  try { history.replaceState(null, '', location.pathname); } catch (e) { /* ignore */ }
+}
+
 function load() {
   let found = false;
   try {
@@ -2146,6 +2178,7 @@ $$('.page').forEach(pg => {
 });
 loadPackages();
 if (!load()) { const first = packages.find(p => pkgId(p) === DEFAULT_PACKAGE); if (first) fillFromPackage(first); } // a new device starts from a package
+prefillFromFutureFlow();
 wireDatalists();
 applyCompany();
 fillForm();
@@ -2261,7 +2294,7 @@ window.addEventListener('keydown', e => { if (e.key === 'Escape') closeInstallMo
 
 // ---------- Updates: an installed app checks for a new version and switches to it ----------
 // For every release raise APP_VERSION here, VERSION in sw.js and version.json together.
-const APP_VERSION = '2026.11.28-1';
+const APP_VERSION = '2026.12.01-1';
 const TRIED_KEY = 'fe-update-tried';
 $('#appVersion').textContent = APP_VERSION;
 let newVersion = '', lastCheck = 0, updating = false;
