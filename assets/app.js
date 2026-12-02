@@ -76,11 +76,14 @@ const PONTIS_ART = ['feat-sun', 'ic-amc-check', 'ic-amc-search', 'ic-amc-shield2
   'p5-sprig', 'p6-bottom', 'p6-dot', 'p6-right'];
 
 const DEFAULTS = {
-  v: 8,
+  v: 9,
   company: 'fe', coSaved: {},
   custName: 'Mr. Client Name', custAddress: 'Address line, City', custPhone: '+91 90000 00000',
   projectId: 'FE26_0001', date: todayISO(), dateText: '', preparedBy: 'Future Energies', projectManager: '', projectName: '', validDays: 15,
   payType: 'cash', systemType: 'Hybrid', invKw: 10, phase: 'Three phase', invMake: 'Waaree / Havells / Deye',
+  // the mounting structure, chosen for each proposal (the client, 2 Dec 2026: Apollo GP as a rule, TATA GI only when the
+  // customer asks); New proposal and a new Future Flow quotation start on Apollo GP again
+  structure: 'Apollo GP',
   panelMake: 'Waaree', panelWatt: 620, panelCount: 16, panelTech: 'Bifacial Mono-PERC Half Cut Cells (Non-DCR)',
   batteryMake: 'Solinteg', batteryCount: 3, batterySpec: '102.4V, 50AH',
   systemCost: 600000, subsidyMode: 'auto', subsidyCustom: 78000, // cost is inclusive of all taxes
@@ -115,7 +118,7 @@ const BOM_TAIL = [
 ];
 // the structure comes straight after the panel and the inverter
 const BOM_STRUCTURE = [
-  ROW('Mounting Structure', 'TATA GI', 'Custom Design', 'Required'),
+  { kind: 'structure' },
   ROW('Walkway', 'GP Structure', 'Custom Design', 'Required')
 ];
 const DEFAULT_BOMS = {
@@ -154,10 +157,11 @@ const AUTO = {
     ? { component: 'Micro inverter', brand: v.invMake, spec: `${v.kwT}kW total, ${v.phaseT}`, qty: 'Required' }
     : { component: `${v.systemType} inverter`, brand: v.invMake, spec: `${v.kwT}kW ${v.phaseT}`, qty: '1 No' },
   battery: v => ({ component: 'Lithium Battery', brand: v.batteryMake, spec: v.batterySpec, qty: nos(v.batteryCount) }),
+  structure: v => ({ component: 'Mounting Structure', brand: v.structure, spec: 'Custom Design', qty: 'Required' }),
   meter: v => ({ component: 'Solar Energy Meter', brand: 'HPL', spec: v.phaseT, qty: '1 No' }),
   netmeter: v => ({ component: 'Net Meter', brand: 'Genus', spec: v.phaseT, qty: 'Nil' })
 };
-const AUTO_LABEL = { panel: 'Solar panels: from System', inverter: 'Inverter: from System', battery: 'Battery: from System', meter: 'Energy meter: phase from System', netmeter: 'Net meter: phase from System' };
+const AUTO_LABEL = { panel: 'Solar panels: from System', inverter: 'Inverter: from System', structure: 'Mounting structure: from System', battery: 'Battery: from System', meter: 'Energy meter: phase from System', netmeter: 'Net meter: phase from System' };
 const normBom = (rows, type) => (Array.isArray(rows) ? rows : DEFAULT_BOMS[type] || DEFAULT_BOMS.Hybrid)
   .filter(r => r && typeof r === 'object')
   .map(r => {
@@ -345,6 +349,19 @@ function migrate(saved) {
     if (Array.isArray(s.warranty)) s.warranty = s.warranty.map(w => w && w.kind === 'inverter' && String(w.years).trim() === '12' ? { ...w, years: '8' } : w);
     delete s.lateFeePct;
   }
+  if ((Number(s.v) || 1) < 9) {
+    // The Mounting Structure row now takes its brand from the System section (structure). A proposal keeps what it
+    // printed; New proposal starts on Apollo GP.
+    let printed = '';
+    if (s.boms && typeof s.boms === 'object') {
+      s.boms = Object.fromEntries(Object.entries(s.boms).map(([t, rows]) => [t, (Array.isArray(rows) ? rows : []).map(r => {
+        if (!r || r.kind !== 'item' || r.component !== 'Mounting Structure') return r;
+        if (t === s.systemType && String(r.brand || '').trim()) printed = String(r.brand).trim();
+        return { kind: 'structure', component: '', brand: '', spec: r.spec === 'Custom Design' ? '' : r.spec || '', qty: r.qty === 'Required' ? '' : r.qty || '' };
+      })]));
+    }
+    if (printed && s.structure === undefined) s.structure = printed;
+  }
   s.v = DEFAULTS.v;
   return s;
 }
@@ -387,6 +404,7 @@ function fillFromLead(lead) {
   state.custAddress = text('address', 240);
   state.ksebRegistration = '';
   state.payType = 'cash'; // cash or loan is chosen for each job
+  state.structure = DEFAULTS.structure; // so is the structure: Apollo GP unless the customer asks for TATA
   const kw = Number(text('kw', 6));
   if (kw > 0) {
     const pkg = packages.find(x => x.type === state.systemType && Number(x.kw) === kw) || packages.find(x => Number(x.kw) === kw);
@@ -1322,11 +1340,12 @@ $('#btnPrint').addEventListener('click', () => {
 });
 window.addEventListener('beforeprint', () => { document.title = getPdfFileName(); });
 $('#btnNew').addEventListener('click', () => {
-  if (!confirm('Start a new proposal? The customer details are cleared, cash or loan goes back to Cash and the project ID goes up by one. Everything else is kept.')) return;
+  if (!confirm('Start a new proposal? The customer details are cleared, cash or loan goes back to Cash, the structure to Apollo GP, and the project ID goes up by one. Everything else is kept.')) return;
   const m = String(state.projectId).match(/^(.*?)(\d+)(\D*)$/);
   if (m) state.projectId = m[1] + String(Number(m[2]) + 1).padStart(m[2].length, '0') + m[3];
   PER_PROPOSAL_KEYS.forEach(k => { state[k] = ''; });
   state.payType = 'cash';
+  state.structure = DEFAULTS.structure;
   followRegFee(state.invKw);
   state.date = todayISO();
   state.dateText = '';
@@ -1399,6 +1418,7 @@ function ffSummary() {
     panelWatts: int(state.panelWatt),
     panelQty: int(state.panelCount),
     inverterBrand: str(state.invMake, 120),
+    structure: str(state.structure, 40),
     batteryQty: v.isOngrid ? null : int(state.batteryCount),
     amount: Math.max(0, v.total || 0),
     subsidy: Math.max(0, v.subsidy || 0)
@@ -1663,7 +1683,7 @@ window.addEventListener('keydown', e => { if (e.key === 'Escape') closeInstallMo
 
 // ---------- Updates: an installed app checks for a new version and switches to it ----------
 // For every release raise APP_VERSION here, VERSION in sw.js and version.json together.
-const APP_VERSION = '2026.12.01-3';
+const APP_VERSION = '2026.12.02-1';
 const TRIED_KEY = 'fe-update-tried';
 $('#appVersion').textContent = APP_VERSION;
 let newVersion = '', lastCheck = 0, updating = false;
